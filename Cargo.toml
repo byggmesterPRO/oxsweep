@@ -1,0 +1,49 @@
+[package]
+name = "oxsweep"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["ncholis"]
+license = "MIT"
+description = "Blazing-fast Rust TUI disk explorer, build artifact sweeper, and dev cache cleaner"
+repository = "https://github.com/ncholis/oxsweep"
+homepage = "https://github.com/ncholis/oxsweep#readme"
+documentation = "https://docs.rs/oxsweep"
+readme = "README.md"
+keywords = ["tui", "cli", "disk-cleaner", "ncdu", "developer-tools"]
+categories = ["command-line-utilities", "filesystem"]
+include = [
+    "src/**/*",
+    "tests/**/*",
+    "assets/banner.svg",
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "LICENSE",
+]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.{ archive-format }"
+bin-dir = "{ bin }{ binary-ext }"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+crossbeam-channel = "0.5"
+crossterm = "0.28"
+dirs = "6"
+jwalk = "0.8"
+ratatui = "0.29"
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+trash = "5"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
