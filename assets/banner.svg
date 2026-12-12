@@ -17,7 +17,7 @@
     <text x="98" y="228" font-size="19" fill-opacity="0.82">Parallel TUI disk explorer, build artifact sweeper,</text>
     <text x="98" y="254" font-size="19" fill-opacity="0.82">and dev cache cleaner in Rust.</text>
     <g font-size="13" fill-opacity="0.5" font-variant-numeric="tabular-nums">
-      <text x="98" y="300">v0.1.1</text>
+      <text x="98" y="300">v0.1.2</text>
       <text x="160" y="300">MIT</text>
       <text x="200" y="300">Linux / macOS / Windows</text>
     </g>

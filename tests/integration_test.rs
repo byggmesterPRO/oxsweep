@@ -319,3 +319,105 @@ fn delete_runs_in_background_with_a_loading_modal() {
             .starts_with("Deleted permanently: 1 ")
     );
 }
+
+#[test]
+fn confirm_keys_stay_visible_with_long_paths_and_short_screens() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..8 {
+        let project =
+            format!("a-rather-long-project-directory-name-number-{i}/frontend-application");
+        write(dir.path(), &format!("{project}/package.json"), 10, 60 * DAY);
+        write(
+            dir.path(),
+            &format!("{project}/node_modules/x.js"),
+            100,
+            60 * DAY,
+        );
+    }
+    let mut app = App::with_result(scan(&dir), settings());
+    app.handle_key(KeyEvent::from(KeyCode::Char('a')));
+    app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+    for (width, height) in [(120, 30), (80, 14)] {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        term.draw(|f| oxsweep::tui::ui::draw(f, &mut app)).unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("y confirm    n cancel"), "{width}x{height}");
+        assert!(screen.contains("node_modules"), "{width}x{height}");
+    }
+}
+
+#[test]
+fn open_folder_picker_navigates_and_rescans() {
+    let dir = fixture();
+    let start = dir.path().join("old-rust");
+    let res = scanner::scan(&start, ScanOptions::default(), |_| {}).unwrap();
+    let mut app = App::with_result(res, settings());
+    let press = |app: &mut App, code| app.handle_key(KeyEvent::from(code));
+    let wait = |app: &mut App| {
+        let deadline = SystemTime::now() + Duration::from_secs(30);
+        while app.is_scanning() {
+            assert!(SystemTime::now() < deadline, "scan never finished");
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll_scan();
+        }
+    };
+
+    // Up to the parent, highlight "py" (after media, notes, old-rust) and scan it.
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Left);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.root, dir.path().join("py"));
+    wait(&mut app);
+    assert_eq!(app.rows.len(), 1);
+    assert_eq!(app.rows[0].label, ".venv");
+
+    // Typing filters the list; Right enters the match; Enter scans it.
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Left);
+    for c in "WE".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.root, dir.path().join("web"));
+    wait(&mut app);
+
+    // A path that is not a folder keeps the picker open and changes nothing.
+    press(&mut app, KeyCode::Char('o'));
+    for c in "nope".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.is_scanning());
+    assert_eq!(app.root, dir.path().join("web"));
+    {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut term = Terminal::new(TestBackend::new(80, 14)).unwrap();
+        term.draw(|f| oxsweep::tui::ui::draw(f, &mut app)).unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("Open folder"));
+        assert!(screen.contains("Not a folder"));
+        assert!(screen.contains("esc cancel"));
+    }
+    // Esc closes it; "q" then quits as usual.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('q'));
+    assert!(app.should_quit);
+}

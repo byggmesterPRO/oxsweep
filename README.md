@@ -110,6 +110,7 @@ The interface opens immediately and fills in as the scan streams. All three tabs
 | `/`                      | Live search in the current view (`Enter` keeps it, `Esc` clears)    |
 | `d`                      | Move the selection, or the highlighted row, to the OS Trash         |
 | `Shift+D`                | Delete permanently, after a warning                                 |
+| `o`                      | Open another folder: type a path, or browse with the arrow keys     |
 | `r`                      | Rescan                                                              |
 | `q`, `Esc`               | Quit                                                                |
 

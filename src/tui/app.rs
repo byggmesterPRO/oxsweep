@@ -10,6 +10,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use ratatui::DefaultTerminal;
 use ratatui::widgets::TableState;
 
+use super::picker::Picker;
 use super::ui;
 use crate::core::cleaner::{self, CleanReport, DeleteMode};
 use crate::core::detector::Ecosystem;
@@ -149,6 +150,7 @@ pub enum Mode {
     Normal,
     Search,
     Confirm(Confirm),
+    Open(Picker),
 }
 
 enum CleanEvent {
@@ -677,8 +679,32 @@ impl App {
                 }
                 self.rebuild();
             }
+            Mode::Open(picker) => self.handle_open(picker, key),
             Mode::Normal => self.handle_normal(key),
         }
+    }
+
+    fn handle_open(&mut self, mut picker: Picker, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => return,
+            KeyCode::Enter => {
+                if let Some(dir) = picker.target() {
+                    self.root = dir;
+                    self.query.clear();
+                    // shortcut: a scan still running for the old folder finishes unread; add cancellation if that hurts.
+                    self.start_scan();
+                    return;
+                }
+            }
+            KeyCode::Up => picker.move_selection(-1),
+            KeyCode::Down => picker.move_selection(1),
+            KeyCode::Right => picker.open_highlighted(),
+            KeyCode::Left => picker.up(),
+            KeyCode::Backspace => picker.pop(),
+            KeyCode::Char(c) => picker.push(c),
+            _ => {}
+        }
+        self.mode = Mode::Open(picker);
     }
 
     fn handle_normal(&mut self, key: KeyEvent) {
@@ -717,6 +743,7 @@ impl App {
             KeyCode::Char('d') => self.request_delete(DeleteMode::Trash),
             KeyCode::Char('D') => self.request_delete(DeleteMode::Permanent),
             KeyCode::Char('r') => self.start_scan(),
+            KeyCode::Char('o') => self.mode = Mode::Open(Picker::new(&self.root)),
             _ => {}
         }
     }

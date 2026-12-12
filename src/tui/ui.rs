@@ -1,5 +1,6 @@
 //! Ratatui layout: telemetry header, tab bar, size table, status and key hints.
 
+use std::path::Path;
 use std::time::Instant;
 
 use ratatui::Frame;
@@ -11,6 +12,7 @@ use ratatui::widgets::{
 };
 
 use super::app::{App, Confirm, Job, Mode, Row, Tab};
+use super::picker::Picker;
 use crate::core::cleaner::DeleteMode;
 use crate::core::{age, format_age, format_count, format_size, format_threshold};
 
@@ -37,8 +39,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_body(f, app, body);
     f.render_widget(status_widget(app), status);
     f.render_widget(keys_widget(app), keys);
-    if let Mode::Confirm(confirm) = &app.mode {
-        draw_confirm(f, confirm);
+    match &app.mode {
+        Mode::Confirm(confirm) => draw_confirm(f, confirm),
+        Mode::Open(picker) => draw_picker(f, picker),
+        _ => {}
     }
     if let Some(job) = &app.job {
         draw_job(f, job);
@@ -393,6 +397,7 @@ fn keys_widget(app: &App) -> Paragraph<'static> {
         ("/", "search"),
         ("d", "trash"),
         ("D", "delete"),
+        ("o", "folder"),
         ("r", "rescan"),
         ("q", "quit"),
     ]);
@@ -409,7 +414,9 @@ fn keys_widget(app: &App) -> Paragraph<'static> {
 }
 
 fn draw_confirm(f: &mut Frame, confirm: &Confirm) {
-    const SHOWN: usize = 6;
+    // Each path takes one line, so the y/n row is never pushed out of the box.
+    let shown = usize::from(f.area().height.saturating_sub(9)).min(6);
+    let path_width = usize::from(modal_width(f.area())).saturating_sub(2 + 12);
     let (title, color, note) = match confirm.mode {
         DeleteMode::Trash => (
             " Move to Trash ",
@@ -436,18 +443,18 @@ fn draw_confirm(f: &mut Frame, confirm: &Confirm) {
         )),
         Line::default(),
     ];
-    for (path, size) in confirm.targets.iter().take(SHOWN) {
+    for (path, size) in confirm.targets.iter().take(shown) {
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{:>10}  ", format_size(*size)),
                 Style::new().fg(MUTED),
             ),
-            Span::raw(path.display().to_string()),
+            Span::raw(tail(path, path_width)),
         ]));
     }
-    if confirm.targets.len() > SHOWN {
+    if confirm.targets.len() > shown {
         lines.push(Line::from(Span::styled(
-            format!("and {} more", confirm.targets.len() - SHOWN),
+            format!("and {} more", confirm.targets.len() - shown),
             Style::new().fg(MUTED),
         )));
     }
@@ -464,6 +471,64 @@ fn draw_confirm(f: &mut Frame, confirm: &Confirm) {
     ]);
 
     draw_modal(f, title, color, lines);
+}
+
+fn modal_width(screen: Rect) -> u16 {
+    screen.width.saturating_sub(4).min(80)
+}
+
+/// The end of `path`, cut to `width` characters.
+fn tail(path: &Path, width: usize) -> String {
+    let text = path.display().to_string();
+    let len = text.chars().count();
+    if len <= width {
+        return text;
+    }
+    let kept: String = text.chars().skip(len + 1 - width).collect();
+    format!("…{kept}")
+}
+
+fn draw_picker(f: &mut Frame, picker: &Picker) {
+    let width = usize::from(modal_width(f.area())).saturating_sub(2);
+    // Hints sit above the list so a short screen never hides them.
+    let mut lines = vec![
+        Line::from(vec![
+            Span::raw(tail(Path::new(&picker.input), width.saturating_sub(1))),
+            Span::styled("▏", Style::new().fg(ACCENT)),
+        ]),
+        Line::from(Span::styled(
+            "↑↓ pick  → open  ← up  ⏎ scan  esc cancel",
+            Style::new().fg(MUTED),
+        )),
+    ];
+    if let Some(error) = &picker.error {
+        lines.push(Line::from(Span::styled(
+            error.clone(),
+            Style::new().fg(DANGER),
+        )));
+    }
+    let rows = usize::from(f.area().height)
+        .saturating_sub(lines.len() + 2)
+        .min(12);
+    let first = (picker.selected.unwrap_or(0) + 1).saturating_sub(rows);
+    for (index, name) in picker.entries.iter().enumerate().skip(first).take(rows) {
+        let text = tail(Path::new(name), width.saturating_sub(2));
+        lines.push(Line::from(if picker.selected == Some(index) {
+            Span::styled(
+                format!("▌ {text}"),
+                Style::new().bg(HIGHLIGHT_BG).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::raw(format!("  {text}"))
+        }));
+    }
+    if picker.entries.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (no subfolders)",
+            Style::new().fg(MUTED),
+        )));
+    }
+    draw_modal(f, " Open folder ", ACCENT, lines);
 }
 
 fn draw_job(f: &mut Frame, job: &Job) {
@@ -488,7 +553,10 @@ fn draw_job(f: &mut Frame, job: &Job) {
             bar(job.done as u64, job.total as u64),
             Style::new().fg(color),
         )),
-        Line::from(job.current.display().to_string()),
+        Line::from(tail(
+            &job.current,
+            usize::from(modal_width(f.area())).saturating_sub(2),
+        )),
         Line::default(),
         Line::from(Span::styled(
             "Please wait. Large folders can take a while.",
@@ -500,7 +568,7 @@ fn draw_job(f: &mut Frame, job: &Job) {
 
 fn draw_modal(f: &mut Frame, title: &'static str, color: Color, lines: Vec<Line>) {
     let screen = f.area();
-    let width = screen.width.saturating_sub(4).min(80);
+    let width = modal_width(screen);
     let height = (lines.len() as u16 + 2).min(screen.height);
     let area = Rect {
         x: screen.x + (screen.width - width) / 2,

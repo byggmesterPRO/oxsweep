@@ -1,6 +1,7 @@
 //! Interactive ratatui front end.
 
 pub mod app;
+pub mod picker;
 pub mod ui;
 
 use std::path::PathBuf;
