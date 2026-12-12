@@ -1,5 +1,7 @@
 //! Ratatui layout: telemetry header, tab bar, size table, status and key hints.
 
+use std::time::Instant;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -8,7 +10,7 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Paragraph, Row as TableRow, Table, Tabs, Wrap,
 };
 
-use super::app::{App, Confirm, Mode, Row, Tab};
+use super::app::{App, Confirm, Job, Mode, Row, Tab};
 use crate::core::cleaner::DeleteMode;
 use crate::core::{age, format_age, format_count, format_size, format_threshold};
 
@@ -38,6 +40,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Mode::Confirm(confirm) = &app.mode {
         draw_confirm(f, confirm);
     }
+    if let Some(job) = &app.job {
+        draw_job(f, job);
+    }
+}
+
+/// Spinner frame for work that started at `since`.
+fn spinner(since: Instant) -> &'static str {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    FRAMES[(since.elapsed().as_millis() / 80) as usize % FRAMES.len()]
 }
 
 fn label(text: &str) -> Span<'static> {
@@ -60,7 +71,10 @@ fn header_widget(app: &App) -> Paragraph<'static> {
     let p = &app.progress;
     let telemetry = if app.is_scanning() {
         Line::from(vec![
-            Span::styled("scanning  ", Style::new().fg(AMBER)),
+            Span::styled(
+                format!("{} scanning  ", spinner(app.scan_started)),
+                Style::new().fg(AMBER),
+            ),
             label("files"),
             value(format_count(p.files)),
             label("dirs"),
@@ -169,7 +183,8 @@ fn draw_body(f: &mut Frame, app: &mut App, area: Rect) {
     if app.rows.is_empty() {
         let msg = if app.data.is_none() && app.is_scanning() {
             format!(
-                "Scanning {}\n{} files, {}",
+                "{} Scanning {}\n{} files, {}",
+                spinner(app.scan_started),
                 app.root.display(),
                 format_count(app.progress.files),
                 format_size(app.progress.bytes)
@@ -448,6 +463,42 @@ fn draw_confirm(f: &mut Frame, confirm: &Confirm) {
         ]),
     ]);
 
+    draw_modal(f, title, color, lines);
+}
+
+fn draw_job(f: &mut Frame, job: &Job) {
+    let (title, color) = match job.mode {
+        DeleteMode::Trash => (" Moving to Trash ", AMBER),
+        DeleteMode::Permanent => (" Deleting ", DANGER),
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                format!("{}  ", spinner(job.started)),
+                Style::new().fg(color),
+            ),
+            Span::raw(format!(
+                "item {} of {}, {}s elapsed",
+                job.done + 1,
+                job.total,
+                job.started.elapsed().as_secs()
+            )),
+        ]),
+        Line::from(Span::styled(
+            bar(job.done as u64, job.total as u64),
+            Style::new().fg(color),
+        )),
+        Line::from(job.current.display().to_string()),
+        Line::default(),
+        Line::from(Span::styled(
+            "Please wait. Large folders can take a while.",
+            Style::new().fg(MUTED),
+        )),
+    ];
+    draw_modal(f, title, color, lines);
+}
+
+fn draw_modal(f: &mut Frame, title: &'static str, color: Color, lines: Vec<Line>) {
     let screen = f.area();
     let width = screen.width.saturating_sub(4).min(80);
     let height = (lines.len() as u16 + 2).min(screen.height);

@@ -2,16 +2,16 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
-use crossbeam_channel::{Receiver, TryRecvError};
+use crossbeam_channel::{Receiver, TryRecvError, unbounded};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::DefaultTerminal;
 use ratatui::widgets::TableState;
 
 use super::ui;
-use crate::core::cleaner::{self, DeleteMode};
+use crate::core::cleaner::{self, CleanReport, DeleteMode};
 use crate::core::detector::Ecosystem;
 use crate::core::scanner::{self, Progress, ScanEvent, ScanOptions, ScanResult};
 use crate::core::tree::{NodeId, ROOT};
@@ -151,6 +151,21 @@ pub enum Mode {
     Confirm(Confirm),
 }
 
+enum CleanEvent {
+    Started(usize, PathBuf),
+    Done(CleanReport),
+}
+
+/// A delete running on a background thread.
+pub struct Job {
+    pub mode: DeleteMode,
+    pub total: usize,
+    pub done: usize,
+    pub current: PathBuf,
+    pub started: Instant,
+    rx: Receiver<CleanEvent>,
+}
+
 pub struct App {
     pub root: PathBuf,
     pub opts: ScanOptions,
@@ -170,6 +185,8 @@ pub struct App {
     pub status: Option<String>,
     pub should_quit: bool,
     pub now: SystemTime,
+    pub job: Option<Job>,
+    pub scan_started: Instant,
     scan_rx: Option<Receiver<ScanEvent>>,
     stack: Vec<(NodeId, usize)>,
     cursors: [usize; 3],
@@ -195,6 +212,8 @@ impl App {
             status: None,
             should_quit: false,
             now: SystemTime::now(),
+            job: None,
+            scan_started: Instant::now(),
             scan_rx: None,
             stack: Vec::new(),
             cursors: [0; 3],
@@ -220,6 +239,10 @@ impl App {
         self.scan_rx.is_some()
     }
 
+    pub fn is_deleting(&self) -> bool {
+        self.job.is_some()
+    }
+
     pub fn run(mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while !self.should_quit {
             terminal.draw(|f| ui::draw(f, &mut self))?;
@@ -229,6 +252,7 @@ impl App {
                 self.handle_key(key);
             }
             self.poll_scan();
+            self.poll_clean();
         }
         Ok(())
     }
@@ -236,6 +260,7 @@ impl App {
     pub fn start_scan(&mut self) {
         self.scan_rx = Some(scanner::spawn_scan(self.root.clone(), self.opts));
         self.progress = Progress::default();
+        self.scan_started = Instant::now();
         self.data = None;
         self.rows.clear();
         self.table.select(None);
@@ -534,9 +559,51 @@ impl App {
         self.mode = Mode::Confirm(Confirm { mode, targets });
     }
 
+    /// Starts deleting on a background thread so the UI keeps drawing.
     fn execute(&mut self, confirm: Confirm) {
+        let (tx, rx) = unbounded();
+        self.job = Some(Job {
+            mode: confirm.mode,
+            total: confirm.targets.len(),
+            done: 0,
+            current: PathBuf::new(),
+            started: Instant::now(),
+            rx,
+        });
+        std::thread::spawn(move || {
+            let report = cleaner::delete_all(&confirm.targets, confirm.mode, |i, path| {
+                let _ = tx.send(CleanEvent::Started(i, path.to_path_buf()));
+            });
+            let _ = tx.send(CleanEvent::Done(report));
+        });
+    }
+
+    /// Drains delete events without blocking.
+    pub fn poll_clean(&mut self) {
+        let Some(job) = &mut self.job else { return };
+        let report = loop {
+            match job.rx.try_recv() {
+                Ok(CleanEvent::Started(done, path)) => {
+                    job.done = done;
+                    job.current = path;
+                }
+                Ok(CleanEvent::Done(report)) => break report,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.job = None;
+                    self.status = Some("Delete stopped unexpectedly. Press r to rescan.".into());
+                    return;
+                }
+            }
+        };
+        let mode = job.mode;
+        self.job = None;
+        self.finish_delete(mode, report);
+    }
+
+    fn finish_delete(&mut self, mode: DeleteMode, mut report: CleanReport) {
         let Some(d) = self.data.as_mut() else { return };
-        let report = cleaner::clean(&mut d.tree, &confirm.targets, confirm.mode);
+        cleaner::detach(&mut d.tree, &mut report);
         for (path, freed) in &report.removed {
             d.artifacts.retain(|a| !a.path.starts_with(path));
             for a in d.artifacts.iter_mut().filter(|a| path.starts_with(&a.path)) {
@@ -554,7 +621,7 @@ impl App {
             self.cwd = ROOT;
             self.stack.clear();
         }
-        let verb = match confirm.mode {
+        let verb = match mode {
             DeleteMode::Trash => "Moved to Trash",
             DeleteMode::Permanent => "Deleted permanently",
         };
@@ -580,6 +647,10 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.should_quit = true;
+            return;
+        }
+        // Quitting or rescanning mid-delete would leave half-removed folders.
+        if self.is_deleting() {
             return;
         }
         match std::mem::take(&mut self.mode) {

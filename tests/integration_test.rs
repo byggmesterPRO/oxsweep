@@ -277,3 +277,45 @@ fn ui_renders_every_tab_and_modal() {
     app.handle_key(KeyEvent::from(KeyCode::Char('n')));
     assert!(dir.path().join("media").exists());
 }
+
+#[test]
+fn delete_runs_in_background_with_a_loading_modal() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let dir = fixture();
+    let target = dir.path().join("old-rust/target");
+    let mut app = App::with_result(scan(&dir), settings());
+    app.handle_key(KeyEvent::from(KeyCode::Char('D')));
+    app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+    assert!(app.is_deleting());
+
+    let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    term.draw(|f| oxsweep::tui::ui::draw(f, &mut app)).unwrap();
+    let screen: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(screen.contains("Deleting"));
+
+    // Keys that would quit or rescan are ignored until the delete finishes.
+    app.handle_key(KeyEvent::from(KeyCode::Char('q')));
+    app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+    assert!(!app.should_quit && !app.is_scanning());
+
+    let deadline = SystemTime::now() + Duration::from_secs(30);
+    while app.is_deleting() {
+        assert!(SystemTime::now() < deadline, "delete never finished");
+        std::thread::sleep(Duration::from_millis(5));
+        app.poll_clean();
+    }
+    assert!(!target.exists());
+    assert_eq!(app.rows.len(), 3);
+    assert!(
+        app.status
+            .as_deref()
+            .unwrap()
+            .starts_with("Deleted permanently: 1 ")
+    );
+}
